@@ -1,5 +1,12 @@
--- This release uses macOS shell utilities and Unix domain sockets.
-if tern.runtime.os ~= "macos" then return end
+-- The local editor uses macOS utilities. Remote files use the Host's Unix tools.
+local os_name = tern.runtime.os
+if os_name ~= "macos" and os_name ~= "windows" then return end
+
+local remote_token_command = {"/usr/bin/uuidgen"}
+if os_name == "windows" then
+    remote_token_command = {"powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-Command", "[Guid]::NewGuid().ToString('N')"}
+end
 
 local function find_nvim()
     local function exists(path)
@@ -27,7 +34,7 @@ local function find_nvim()
     return nil
 end
 
-local nvim = find_nvim()
+local nvim = if os_name == "macos" then find_nvim() else nil
 local nontext = {}
 for ext in ("pdf png jpg jpeg gif webp avif heic svgz ico tiff bmp mp4 mov mkv webm avi mp3 wav flac m4a aac zip gz xz bz2 tar rar 7z dmg pkg exe dylib so db sqlite sqlite3 doc docx xls xlsx ppt pptx pages numbers key otf ttf woff woff2 bin"):gmatch("%S+") do
     nontext[ext] = true
@@ -207,12 +214,16 @@ local function open_remote(cx, tab, target, item)
 
     editor = { tab = tab, queue = {} }
     remotes[tab] = editor
-    tern.process.run({"/usr/bin/uuidgen"}, {timeout_ms = 2000}, function(result, fresh)
+    local function on_token(result, fresh)
         if not fresh or remotes[tab] ~= editor then return end
         local token = result.stdout:gsub("[%s-]", ""):lower()
-        if result.status ~= 0 or #token ~= 32 or not token:match("^[a-f0-9]+$")
-            or pane_tab(fresh, target) ~= tab then
+        if pane_tab(fresh, target) ~= tab then
             remotes[tab] = nil
+            return
+        end
+        if result.status ~= 0 or #token ~= 32 or not token:match("^[a-f0-9]+$") then
+            remotes[tab] = nil
+            fresh:toast("error", "Neovim was not opened", "Could not create its remote socket ID.")
             return
         end
         editor.token = token
@@ -230,7 +241,12 @@ local function open_remote(cx, tab, target, item)
             return
         end
         pump_remote(fresh, editor)
-    end)
+    end
+    local started = pcall(tern.process.run, remote_token_command, {timeout_ms = 5000}, on_token)
+    if not started then
+        remotes[tab] = nil
+        cx:toast("error", "Neovim was not opened", "Could not start the remote socket ID generator.")
+    end
     return { handled = true }
 end
 

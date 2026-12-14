@@ -9,7 +9,7 @@ Open text files in Neovim without leaving the current Tern tab, including files 
 
 ## Install
 
-The window plugin currently runs on macOS desktop. For remote files, the helper targets macOS and Linux (including WSL) Hosts with Neovim and standard Unix utilities. The local and remote paths were tested with Tern 0.9.54 and Neovim 0.13.0, using a separate macOS loopback Host daemon for the remote test. The start/reuse helper also passed with real Neovim in an Alpine Linux container; a full WSL Tern session was not part of this test. Windows, Linux desktop clients, iOS, and web are not supported by this release.
+Use the macOS desktop client for local or remote files, or the Windows desktop client for remote files only. The remote helper targets macOS and Linux (including WSL) Hosts with Neovim and standard Unix utilities. Windows uses the built-in Windows PowerShell to generate a unique ID for the remote Neovim socket; Neovim itself runs entirely on the remote Host. Windows local files retain Tern's built-in editor. Linux desktop, iOS, and web clients are not supported.
 
 ```sh
 tern plugin install github.com/CandySunPlus/tern-nvim-file-opener
@@ -23,8 +23,8 @@ tern plugin remove nvim-file-opener
 
 ### Remote Host setup
 
-1. Install the plugin in your Mac's Tern. Then run **the same installation command in a terminal on each remote Host** you want to use (append `--force` to replace an old copy).
-2. Make sure Neovim is installed **on that Host**. The Host must be a Tern remote session, not just an SSH shell opened within a local tab. The Files pane must be showing that remote Host's files.
+1. Install the plugin in your desktop Tern (on Windows, run the command in a Windows pane, not in WSL). Then run **the same installation command in a terminal on each remote Host** you want to use (append `--force` to replace an old copy).
+2. Make sure Neovim is installed **on that Host**. The Host must be a Tern remote session, not just an SSH shell opened within a local tab. The Files pane must be showing that remote Host's files. A Windows-local Files view of `\\wsl.localhost\...` is not a WSL remote Host.
 3. Double-click a text file. The split and the Neovim process open on the remote Host; other files opened in the same Tern tab reuse it. No additional listener or exposed port is needed.
 
 Neovim is discovered through PATH, common Unix/Homebrew locations, and the default Bob location. On a remote Host it is resolved by the editor's launch shell. The staging command and later reuse use the same Neovim binary. To override the binary, set `TERN_NVIM` to an absolute executable path in the relevant launch environment. Without a local binary, Tern keeps its normal open behavior; on a configured remote Host, an unavailable binary produces a message in the attempted split.
