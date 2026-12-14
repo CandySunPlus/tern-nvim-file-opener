@@ -28,7 +28,6 @@ local function find_nvim()
 end
 
 local nvim = find_nvim()
-if not nvim then return end
 local nontext = {}
 for ext in ("pdf png jpg jpeg gif webp avif heic svgz ico tiff bmp mp4 mov mkv webm avi mp3 wav flac m4a aac zip gz xz bz2 tar rar 7z dmg pkg exe dylib so db sqlite sqlite3 doc docx xls xlsx ppt pptx pages numbers key otf ttf woff woff2 bin"):gmatch("%S+") do
     nontext[ext] = true
@@ -145,12 +144,108 @@ local function close_file_glimpse(cx, tab, path)
     end
 end
 
+local remote_kind = "nvim-file-opener.remote-open"
+local remotes = {}
+local function has_remote_helper(cx)
+    for _, kind in cx.session:block_types() do
+        if kind.kind == remote_kind then return true end
+    end
+    return false
+end
+
+local function remote_launch_args(editor, item)
+    return {editor.token, item.path, tostring(item.line or 0), tostring(item.col or 1)}
+end
+
+local function pump_remote(cx, editor)
+    if editor.worker or not editor.pane or #editor.queue == 0 then return end
+    if pane_tab(cx, editor.pane) ~= editor.tab then return end
+    local item = table.remove(editor.queue, 1)
+    local worker = cx.layout:split(editor.pane, "right", {
+        block = remote_kind, args = remote_launch_args(editor, item)
+    }, {focus = false})
+    if not worker then
+        cx:toast("error", "Neovim could not open the file", "Check the plugin on the remote Host.")
+        return
+    end
+    editor.worker = worker
+    cx.layout:park(worker)
+    local deadline = tern.now() + 6500
+    local function check(fresh)
+        if not fresh then return end
+        local pane = fresh.session:pane(worker)
+        local title = pane and pane.title or ""
+        if title == "nvim-open:ok" or title == "nvim-open:error" or not pane or tern.now() >= deadline then
+            if pane then fresh.layout:close(worker) end
+            editor.worker = nil
+            if remotes[editor.tab] ~= editor then return end
+            if title == "nvim-open:ok" and pane_tab(fresh, fresh.session:focused()) == editor.tab
+                and pane_tab(fresh, editor.pane) == editor.tab then
+                fresh.layout:focus(editor.pane)
+            elseif title ~= "nvim-open:ok" then
+                fresh:toast("error", "Remote Neovim did not confirm the open", "Check that the editor and the Host are still running.")
+            end
+            pump_remote(fresh, editor)
+        else
+            tern.timer(100, check)
+        end
+    end
+    tern.timer(100, check)
+end
+
+local function open_remote(cx, tab, target, item)
+    local editor = remotes[tab]
+    if editor and editor.pane and pane_tab(cx, editor.pane) ~= tab then
+        remotes[tab] = nil
+        editor = nil
+    end
+    if editor then
+        table.insert(editor.queue, item)
+        pump_remote(cx, editor)
+        return { handled = true }
+    end
+
+    editor = { tab = tab, queue = {} }
+    remotes[tab] = editor
+    tern.process.run({"/usr/bin/uuidgen"}, {timeout_ms = 2000}, function(result, fresh)
+        if not fresh or remotes[tab] ~= editor then return end
+        local token = result.stdout:gsub("[%s-]", ""):lower()
+        if result.status ~= 0 or #token ~= 32 or not token:match("^[a-f0-9]+$")
+            or pane_tab(fresh, target) ~= tab then
+            remotes[tab] = nil
+            return
+        end
+        editor.token = token
+        -- TERN_EXE is the remote daemon's CLI, not a path from the desktop.
+        local launcher = [=[d=$("${TERN_EXE:-tern}" plugin dir) || exit; exec /bin/sh "$d/nvim-file-opener/open.sh" start "$@"]=]
+        local cmd = "/bin/sh -c " .. shquote(launcher) .. " nvim-file-opener"
+        for _, arg in remote_launch_args(editor, item) do cmd ..= " " .. shquote(arg) end
+        local cwd = item.path:match("^(.*)/[^/]+$")
+        editor.pane = fresh.layout:split(target, "right", {
+            cwd = (cwd and cwd ~= "") and cwd or "/", command = cmd,
+        })
+        if not editor.pane then
+            remotes[tab] = nil
+            fresh:toast("error", "Remote Neovim was not opened", "Could not create a split on the file Host.")
+            return
+        end
+        pump_remote(fresh, editor)
+    end)
+    return { handled = true }
+end
+
 tern.route.open(function(req, cx)
     if req.origin ~= "files" and req.origin ~= "palette" then return nil end
     if req.how == "glimpse" or req.how == "preview" or req.how == "replace" then return nil end
     if req.path:sub(1, 1) ~= "/" or req.path:find("[%c]") then return nil end
     local host = cx.hosts:current()
-    if host.kind ~= "local" or (req.host ~= host.name and req.host ~= "local") then return nil end
+    local is_remote = host.kind == "remote"
+    if req.host ~= host.name and not (not is_remote and req.host == "local") then return nil end
+    if is_remote then
+        if host.state ~= "connected" or not has_remote_helper(cx) then return nil end
+    elseif not nvim then
+        return nil
+    end
     local ext = req.path:match("%.([^./]+)$")
     if ext and nontext[ext:lower()] then return nil end
     local target = cx.session:focused()
@@ -162,6 +257,7 @@ tern.route.open(function(req, cx)
         if pane_tab(cx, target) ~= tab then return nil end
     end
     local item = { path = req.path, line = req.line, col = req.col }
+    if is_remote then return open_remote(cx, tab, target, item) end
 
     local editor = editors[tab]
     if editor and editor.pane and pane_tab(cx, editor.pane) ~= tab then
