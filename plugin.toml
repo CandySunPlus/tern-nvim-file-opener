@@ -1,0 +1,5 @@
+schema = 1
+id = "nvim-file-opener"
+name = "Open Files in Neovim"
+version = "0.2.3"
+window = "window.luau"

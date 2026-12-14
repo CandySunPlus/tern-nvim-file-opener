@@ -1,0 +1,213 @@
+-- This release uses macOS shell utilities and Unix domain sockets.
+if tern.runtime.os ~= "macos" then return end
+
+local function find_nvim()
+    local function exists(path)
+        return path and path:sub(1, 1) == "/" and not path:find("[%c]")
+            and tern.fs.exists(path)
+    end
+    local override = tern.getenv("TERN_NVIM")
+    if override and override ~= "" then
+        if exists(override) then return override end
+        return nil
+    end
+    for dir in (tern.getenv("PATH") or ""):gmatch("[^:]+") do
+        local candidate = dir .. "/nvim"
+        if exists(candidate) then return candidate end
+    end
+    local home = tern.getenv("HOME")
+    local candidates = { "/opt/homebrew/bin/nvim", "/usr/local/bin/nvim", "/usr/bin/nvim" }
+    if home and home:sub(1, 1) == "/" then
+        table.insert(candidates, home .. "/.local/bin/nvim")
+        table.insert(candidates, home .. "/.local/share/bob/nvim-bin/nvim")
+    end
+    for _, candidate in candidates do
+        if exists(candidate) then return candidate end
+    end
+    return nil
+end
+
+local nvim = find_nvim()
+if not nvim then return end
+local nontext = {}
+for ext in ("pdf png jpg jpeg gif webp avif heic svgz ico tiff bmp mp4 mov mkv webm avi mp3 wav flac m4a aac zip gz xz bz2 tar rar 7z dmg pkg exe dylib so db sqlite sqlite3 doc docx xls xlsx ppt pptx pages numbers key otf ttf woff woff2 bin"):gmatch("%S+") do
+    nontext[ext] = true
+end
+
+local function shquote(value)
+    return "'" .. value:gsub("'", "'\\''") .. "'"
+end
+
+local editors = {}
+local function pane_tab(cx, id)
+    if not id then return nil end
+    for _, pane in cx.session:panes() do
+        if pane.pane == id then return pane.tab end
+    end
+    return nil
+end
+
+local function clean_dir(dir)
+    if dir then
+        tern.process.run({"/bin/rmdir", dir}, { timeout_ms = 1000 }, function() end)
+    end
+end
+
+local open_buffer = [[(function(a)
+    local b = vim.fn.bufadd(a[1])
+    vim.bo[b].buflisted = true
+    vim.cmd("hide buffer " .. b)
+    if a[2] > 0 then vim.fn.cursor(a[2], a[3]) end
+    return "TERN_NVIM_OPENED"
+end)(_A)]]
+
+local function vimquote(value)
+    return "'" .. value:gsub("'", "''") .. "'"
+end
+
+local function pump(cx, editor)
+    if editor.busy or not editor.pane or #editor.queue == 0 then return end
+    if pane_tab(cx, editor.pane) ~= editor.tab then return end
+    local item = table.remove(editor.queue, 1)
+    local expr = ("luaeval(%s,[%s,%d,%d])"):format(
+        vimquote(open_buffer:gsub("\n", " ")), vimquote(item.path),
+        math.max(0, item.line or 0), math.max(1, item.col or 1))
+    local retries = 0
+    editor.busy = true
+    local send
+    send = function(now)
+        if not now or editors[editor.tab] ~= editor then return end
+        if pane_tab(now, editor.pane) ~= editor.tab then
+            editor.busy = false
+            return
+        end
+        tern.process.run({nvim, "--server", editor.socket, "--remote-expr", expr}, { timeout_ms = 2500 }, function(result, fresh)
+            if not fresh or editors[editor.tab] ~= editor then return end
+            if not editor.started and retries < 15 and not result.timed_out
+                and result.stderr:find("E247", 1, true) then
+                retries += 1
+                tern.timer(150, send)
+                return
+            end
+            editor.busy = false
+            if result.status == 0 and result.stdout:match("^%s*TERN_NVIM_OPENED%s*$") then
+                editor.started = true
+                if pane_tab(fresh, fresh.session:focused()) == editor.tab
+                    and pane_tab(fresh, editor.pane) == editor.tab then
+                    fresh.layout:focus(editor.pane)
+                end
+            else
+                fresh:toast("error", "Neovim did not confirm the open", "Check the editor pane and try again.")
+            end
+            pump(fresh, editor)
+        end)
+    end
+    send(cx)
+end
+
+tern.on("pane_closed", function(ev, _cx)
+    for tab, editor in editors do
+        if editor.pane == ev.pane then
+            editors[tab] = nil
+            tern.timer(500, function() clean_dir(editor.dir) end)
+            return
+        end
+    end
+end)
+
+local function close_file_glimpse(cx, tab, path)
+    local layout = cx.session:layout(tab)
+    if not layout or not layout.root then return end
+    local ordinary = {}
+    local function mark(tree)
+        if tree.pane then
+            ordinary[tree.pane] = true
+        else
+            for _, child in ipairs(tree) do mark(child) end
+        end
+    end
+    mark(layout.root)
+    for _, float in layout.floats do ordinary[float.pane] = true end
+
+    -- A glimpse appears in panes() but is not part of the tiled/floating tree.
+    local candidate = nil
+    for _, pane in cx.session:panes() do
+        if pane.tab == tab and pane.kind == "file" and pane.path == path
+            and not pane.parked and not pane.floating and not ordinary[pane.pane] then
+            if candidate then return end
+            candidate = pane.pane
+        end
+    end
+    if not candidate then return end
+    local content = cx.session:read(candidate, { max_lines = 1 })
+    if type(content) == "table" and content.kind == "file" and content.dirty == false then
+        cx.layout:close(candidate)
+    end
+end
+
+tern.route.open(function(req, cx)
+    if req.origin ~= "files" and req.origin ~= "palette" then return nil end
+    if req.how == "glimpse" or req.how == "preview" or req.how == "replace" then return nil end
+    if req.path:sub(1, 1) ~= "/" or req.path:find("[%c]") then return nil end
+    local host = cx.hosts:current()
+    if host.kind ~= "local" or (req.host ~= host.name and req.host ~= "local") then return nil end
+    local ext = req.path:match("%.([^./]+)$")
+    if ext and nontext[ext:lower()] then return nil end
+    local target = cx.session:focused()
+    local tab = pane_tab(cx, target)
+    if not tab then return nil end
+    if req.origin == "files" then
+        close_file_glimpse(cx, tab, req.path)
+        target = cx.session:focused()
+        if pane_tab(cx, target) ~= tab then return nil end
+    end
+    local item = { path = req.path, line = req.line, col = req.col }
+
+    local editor = editors[tab]
+    if editor and editor.pane and pane_tab(cx, editor.pane) ~= tab then
+        editors[tab] = nil
+        editor = nil
+    end
+    if editor then
+        table.insert(editor.queue, item)
+        pump(cx, editor)
+        return { handled = true }
+    end
+
+    editor = { tab = tab, queue = {}, busy = false, started = false }
+    editors[tab] = editor
+    tern.process.run({"/usr/bin/mktemp", "-d", "/tmp/tern-nvrpc.XXXXXXXX"}, { timeout_ms = 2000 }, function(result, fresh)
+        local dir = result.stdout:match("^(/tmp/tern%-nvrpc%.[A-Za-z0-9]+)%s*$")
+        if not fresh or editors[tab] ~= editor or pane_tab(fresh, target) ~= tab then
+            if dir then clean_dir(dir) end
+            if editors[tab] == editor then editors[tab] = nil end
+            return
+        end
+        if result.status ~= 0 or not dir then
+            editors[tab] = nil
+            fresh:toast("error", "Neovim was not opened", "Could not create its local socket.")
+            return
+        end
+        editor.dir = dir
+        editor.socket = dir .. "/n"
+        local cmd = "exec " .. shquote(nvim) .. " --listen " .. shquote(editor.socket)
+        if item.line and item.line >= 1 then
+            cmd = cmd .. " " .. shquote(("+call cursor(%d,%d)"):format(item.line, math.max(1, item.col or 1)))
+        end
+        cmd = cmd .. " -- " .. shquote(item.path)
+        local cwd = item.path:match("^(.*)/[^/]+$")
+        local pane = fresh.layout:split(target, "right", {
+            cwd = (cwd and cwd ~= "") and cwd or "/",
+            command = cmd,
+        })
+        if not pane then
+            editors[tab] = nil
+            clean_dir(dir)
+            fresh:toast("error", "Neovim was not opened", "Could not create a split.")
+            return
+        end
+        editor.pane = pane
+        pump(fresh, editor)
+    end)
+    return { handled = true }
+end)
