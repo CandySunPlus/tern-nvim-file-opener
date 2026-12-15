@@ -121,36 +121,6 @@ tern.on("pane_closed", function(ev, _cx)
     end
 end)
 
-local function close_file_glimpse(cx, tab, path)
-    local layout = cx.session:layout(tab)
-    if not layout or not layout.root then return end
-    local ordinary = {}
-    local function mark(tree)
-        if tree.pane then
-            ordinary[tree.pane] = true
-        else
-            for _, child in ipairs(tree) do mark(child) end
-        end
-    end
-    mark(layout.root)
-    for _, float in layout.floats do ordinary[float.pane] = true end
-
-    -- A glimpse appears in panes() but is not part of the tiled/floating tree.
-    local candidate = nil
-    for _, pane in cx.session:panes() do
-        if pane.tab == tab and pane.kind == "file" and pane.path == path
-            and not pane.parked and not pane.floating and not ordinary[pane.pane] then
-            if candidate then return end
-            candidate = pane.pane
-        end
-    end
-    if not candidate then return end
-    local content = cx.session:read(candidate, { max_lines = 1 })
-    if type(content) == "table" and content.kind == "file" and content.dirty == false then
-        cx.layout:close(candidate)
-    end
-end
-
 local remote_kind = "nvim-file-opener.remote-open"
 local remotes = {}
 local function has_remote_helper(cx)
@@ -200,7 +170,7 @@ local function pump_remote(cx, editor)
     tern.timer(100, check)
 end
 
-local function open_remote(cx, tab, target, item)
+local function open_remote(cx, tab, target, item, finish)
     local editor = remotes[tab]
     if editor and editor.pane and pane_tab(cx, editor.pane) ~= tab then
         remotes[tab] = nil
@@ -208,8 +178,9 @@ local function open_remote(cx, tab, target, item)
     end
     if editor then
         table.insert(editor.queue, item)
+        finish(cx)
         pump_remote(cx, editor)
-        return { handled = true }
+        return
     end
 
     editor = { tab = tab, queue = {} }
@@ -219,10 +190,12 @@ local function open_remote(cx, tab, target, item)
         local token = result.stdout:gsub("[%s-]", ""):lower()
         if pane_tab(fresh, target) ~= tab then
             remotes[tab] = nil
+            finish(fresh)
             return
         end
         if result.status ~= 0 or #token ~= 32 or not token:match("^[a-f0-9]+$") then
             remotes[tab] = nil
+            finish(fresh)
             fresh:toast("error", "Neovim was not opened", "Could not create its remote socket ID.")
             return
         end
@@ -235,6 +208,7 @@ local function open_remote(cx, tab, target, item)
         editor.pane = fresh.layout:split(target, "right", {
             cwd = (cwd and cwd ~= "") and cwd or "/", command = cmd,
         })
+        finish(fresh)
         if not editor.pane then
             remotes[tab] = nil
             fresh:toast("error", "Remote Neovim was not opened", "Could not create a split on the file Host.")
@@ -245,35 +219,38 @@ local function open_remote(cx, tab, target, item)
     local started = pcall(tern.process.run, remote_token_command, {timeout_ms = 5000}, on_token)
     if not started then
         remotes[tab] = nil
+        finish(cx)
         cx:toast("error", "Neovim was not opened", "Could not start the remote socket ID generator.")
     end
-    return { handled = true }
 end
 
-tern.route.open(function(req, cx)
-    if req.origin ~= "files" and req.origin ~= "palette" then return nil end
-    if req.how == "glimpse" or req.how == "preview" or req.how == "replace" then return nil end
-    if req.path:sub(1, 1) ~= "/" or req.path:find("[%c]") then return nil end
+local function open_from_menu(cx, request, path)
+    local target = request.pane
+    local tab = request.tab
+    local function finish(fresh)
+        if fresh and fresh.session:pane(target) then fresh.layout:close(target) end
+    end
+    local function fail(detail)
+        cx:toast("error", "Neovim was not opened", detail)
+        finish(cx)
+    end
     local host = cx.hosts:current()
     local is_remote = host.kind == "remote"
-    if req.host ~= host.name and not (not is_remote and req.host == "local") then return nil end
+    if not tab or pane_tab(cx, cx.session:focused()) ~= tab then return end
+    if path:sub(1, 1) ~= "/" or path:find("[%c]") then
+        return fail("Choose a file on a supported macOS or Linux host.")
+    end
+    local ext = path:match("%.([^./]+)$")
+    if ext and nontext[ext:lower()] then return fail("Choose a text file.") end
     if is_remote then
-        if host.state ~= "connected" or not has_remote_helper(cx) then return nil end
+        if host.state ~= "connected" or not has_remote_helper(cx) then
+            return fail("Check the plugin on the remote Host.")
+        end
     elseif not nvim then
-        return nil
+        return fail("Neovim is not installed or the local host is not supported.")
     end
-    local ext = req.path:match("%.([^./]+)$")
-    if ext and nontext[ext:lower()] then return nil end
-    local target = cx.session:focused()
-    local tab = pane_tab(cx, target)
-    if not tab then return nil end
-    if req.origin == "files" then
-        close_file_glimpse(cx, tab, req.path)
-        target = cx.session:focused()
-        if pane_tab(cx, target) ~= tab then return nil end
-    end
-    local item = { path = req.path, line = req.line, col = req.col }
-    if is_remote then return open_remote(cx, tab, target, item) end
+    local item = { path = path }
+    if is_remote then return open_remote(cx, tab, target, item, finish) end
 
     local editor = editors[tab]
     if editor and editor.pane and pane_tab(cx, editor.pane) ~= tab then
@@ -282,8 +259,9 @@ tern.route.open(function(req, cx)
     end
     if editor then
         table.insert(editor.queue, item)
+        finish(cx)
         pump(cx, editor)
-        return { handled = true }
+        return
     end
 
     editor = { tab = tab, queue = {}, busy = false, started = false }
@@ -293,10 +271,12 @@ tern.route.open(function(req, cx)
         if not fresh or editors[tab] ~= editor or pane_tab(fresh, target) ~= tab then
             if dir then clean_dir(dir) end
             if editors[tab] == editor then editors[tab] = nil end
+            finish(fresh)
             return
         end
         if result.status ~= 0 or not dir then
             editors[tab] = nil
+            finish(fresh)
             fresh:toast("error", "Neovim was not opened", "Could not create its local socket.")
             return
         end
@@ -312,6 +292,7 @@ tern.route.open(function(req, cx)
             cwd = (cwd and cwd ~= "") and cwd or "/",
             command = cmd,
         })
+        finish(fresh)
         if not pane then
             editors[tab] = nil
             clean_dir(dir)
@@ -321,5 +302,36 @@ tern.route.open(function(req, cx)
         editor.pane = pane
         pump(fresh, editor)
     end)
-    return { handled = true }
+end
+
+-- The native Open with menu creates the host block. Only handle newly created
+-- request panes, never file opens, restored panes, or terminal title changes.
+local menu_kind = "nvim-file-opener.menu-open"
+local requests = {}
+tern.on("pane_created", function(ev, cx)
+    local pane = cx.session:pane(ev.pane)
+    if not pane or pane.block ~= menu_kind then return end
+    requests[ev.pane] = true
+    local deadline = tern.now() + 3000
+    local function inspect(fresh)
+        if not fresh or not requests[ev.pane] then return end
+        local request = fresh.session:pane(ev.pane)
+        if not request or request.block ~= menu_kind then
+            requests[ev.pane] = nil
+            return
+        end
+        local text = fresh.session:read(ev.pane)
+        if type(text) == "table" and text.kind == "plugin" and text.title == "nvim-menu:ready" then
+            requests[ev.pane] = nil
+            return open_from_menu(fresh, request, text.text)
+        end
+        if tern.now() < deadline then
+            tern.timer(50, inspect)
+        else
+            requests[ev.pane] = nil
+        end
+    end
+    tern.timer(30, inspect)
 end)
+
+tern.on("pane_closed", function(ev) requests[ev.pane] = nil end)

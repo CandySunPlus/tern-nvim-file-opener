@@ -2,10 +2,10 @@
 
 Open text files in Neovim without leaving the current Tern tab, including files on a supported Tern remote Host.
 
-- **Single-click** in Files keeps Tern's built-in preview.
-- **Double-click** dismisses the matching unmodified preview and opens Neovim in a right-side split. Opening a file from the command palette also uses Neovim.
+- **Default opening stays in Tern.** Single-click, double-click, and Open File in the command palette keep the built-in behavior, including the editor’s Vim mode and LSP.
+- To open a text file in Neovim, right-click it in Files and choose **Open with Neovim**. The same option appears in a built-in file block’s **⋯** menu.
 - Further opens in the same tab go to the same plugin-started Neovim pane. Files get separate listed buffers (`:ls`); reopening a file reuses its buffer. Unsaved changes are not written or discarded.
-- Common binary/media formats, `tern open --wait`, and remote Hosts without the helper keep Tern's normal behavior.
+- The menu requires this plugin to be active on the file’s Host. Common binary/media formats are rejected by the Neovim action; use the built-in viewer for them. Windows-local paths continue to use Tern’s built-in editor.
 
 ## Install
 
@@ -25,8 +25,8 @@ tern plugin remove nvim-file-opener
 
 1. Install the plugin in your desktop Tern (on Windows, run the command in a Windows pane, not in WSL). Then run **the same installation command in a terminal on each remote Host** you want to use (append `--force` to replace an old copy).
 2. Make sure Neovim is installed **on that Host**. The Host must be a Tern remote session, not just an SSH shell opened within a local tab. The Files pane must be showing that remote Host's files. A Windows-local Files view of `\\wsl.localhost\...` is not a WSL remote Host.
-3. Double-click a text file. The split and the Neovim process open on the remote Host; other files opened in the same Tern tab reuse it. No additional listener or exposed port is needed.
+3. Right-click a text file and choose **Open with Neovim**. The split and the Neovim process open on the remote Host; other files opened in the same Tern tab reuse it. No additional listener or exposed port is needed.
 
-Neovim is discovered through PATH, common Unix/Homebrew locations, and the default Bob location. On a remote Host it is resolved by the editor's launch shell. The staging command and later reuse use the same Neovim binary. To override the binary, set `TERN_NVIM` to an absolute executable path in the relevant launch environment. Without a local binary, Tern keeps its normal open behavior; on a configured remote Host, an unavailable binary produces a message in the attempted split.
+Neovim is discovered through PATH, common Unix/Homebrew locations, and the default Bob location. On a remote Host it is resolved by the editor's launch shell. The staging command and later reuse use the same Neovim binary. To override the binary, set `TERN_NVIM` to an absolute executable path in the relevant launch environment. The explicit Neovim action reports an error if a supported Neovim cannot be opened. Native Tern opens never require Neovim.
 
 Reuse is per Tern tab, for editors opened by the current plugin instance. It does not adopt a manually launched Neovim, or one left open when the plugin is reloaded. Save your work before manually closing an editor. Communication uses a private local Unix socket, not a network listener.

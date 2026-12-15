@@ -24,3 +24,18 @@ tern.block.define("remote-open", {
     view = function(state) return {main = tern.ui.text(state.result)} end,
     save = function() return true end,
 })
+
+-- The native Files/file-block menu passes the exact absolute file path as args[1].
+-- An already saved block is inert, so restarting Tern cannot reopen an editor.
+tern.block.define("menu-open", {
+    init = function(_cx, args, saved)
+        local path = not saved and #args == 1 and args[1] or nil
+        if not path or path == "" or path:find("[%c]") then return {} end
+        return { path = path }
+    end,
+    title = function(state) return state.path and "nvim-menu:ready" or "Neovim" end,
+    view = function(state)
+        return { main = tern.ui.text(state.path or "This request is no longer active.") }
+    end,
+    save = function() return true end,
+})

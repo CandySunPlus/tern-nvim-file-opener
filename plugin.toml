@@ -1,11 +1,18 @@
 schema = 1
 id = "nvim-file-opener"
 name = "Open Files in Neovim"
-version = "0.3.1"
+version = "0.4.0"
 window = "window.luau"
 host = "host.luau"
 
 [[blocks]]
 id = "remote-open"
 title = "Neovim remote request"
+palette = false
+
+[[blocks]]
+id = "menu-open"
+title = "Neovim"
+icon = "app-vim"
+files = ["*"]
 palette = false
