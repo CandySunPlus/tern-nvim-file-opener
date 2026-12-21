@@ -9,6 +9,10 @@ Open text files in Neovim without leaving the current Tern tab, including files 
 
 ## Install
 
+Version 0.5.0 requires Tern 1.0.1 or later on the desktop and each remote Host. Older versions reject the new [`[icons]` manifest table](https://github.com/stencil-hq/tern/blob/v1.0.1/docs/src/reference/manifest.md#icons). If you need an older Tern, keep [plugin 0.4.0](https://github.com/CandySunPlus/tern-nvim-file-opener/tree/7c80c138f027365516b21d69d5be366eb9829e4e).
+
+The plugin and its Neovim opener use a bundled SVG. Tern falls back to a puzzle piece if the SVG cannot load. In Tern 1.0.1 the Files and file block **Open With** menus always show a puzzle piece for plugin entries, even when the catalog loads the SVG.
+
 Use the macOS desktop client for local or remote files, or the Windows desktop client for remote files only. The remote helper targets macOS and Linux (including WSL) Hosts with Neovim and standard Unix utilities. Windows uses the built-in Windows PowerShell to generate a unique ID for the remote Neovim socket; Neovim itself runs entirely on the remote Host. Windows local files retain Tern's built-in editor. Linux desktop, iOS, and web clients are not supported.
 
 ```sh
