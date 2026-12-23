@@ -9,7 +9,7 @@ Open text files in Neovim without leaving the current Tern tab, including files 
 
 ## Install
 
-Version 0.5.0 requires Tern 1.0.1 or later on the desktop and each remote Host. Older versions reject the new [`[icons]` manifest table](https://github.com/stencil-hq/tern/blob/v1.0.1/docs/src/reference/manifest.md#icons). If you need an older Tern, keep [plugin 0.4.0](https://github.com/CandySunPlus/tern-nvim-file-opener/tree/7c80c138f027365516b21d69d5be366eb9829e4e).
+Version 0.5.0 and later require Tern 1.0.1 or later on the desktop and each remote Host. Older versions reject the new [`[icons]` manifest table](https://github.com/stencil-hq/tern/blob/v1.0.1/docs/src/reference/manifest.md#icons). If you need an older Tern, keep [plugin 0.4.0](https://github.com/CandySunPlus/tern-nvim-file-opener/tree/7c80c138f027365516b21d69d5be366eb9829e4e).
 
 Use **Tern 1.0.2 or later** to see the bundled Neovim icon in **Files → Open With** and the file block’s **⋯ → Open With** menu. Tern 1.0.1 loads the SVG in the plugin catalog but shows a puzzle piece in both menus. [Tern 1.0.2 fixed this](https://github.com/stencil-hq/tern/pull/188). If the SVG cannot load, Tern falls back to a puzzle piece.
 
@@ -34,3 +34,7 @@ tern plugin remove nvim-file-opener
 Neovim is discovered through PATH, common Unix/Homebrew locations, and the default Bob location. On a remote Host it is resolved by the editor's launch shell. The staging command and later reuse use the same Neovim binary. To override the binary, set `TERN_NVIM` to an absolute executable path in the relevant launch environment. The explicit Neovim action reports an error if a supported Neovim cannot be opened. Native Tern opens never require Neovim.
 
 Reuse is per Tern tab, for editors opened by the current plugin instance. It does not adopt a manually launched Neovim, or one left open when the plugin is reloaded. Save your work before manually closing an editor. Communication uses a private local Unix socket, not a network listener.
+
+## Icons
+
+The **Open With** menu uses the [Boxicons Neovim mark](https://api.iconify.design/bxl/neovim.svg), adapted for Tern’s menu size and theme colors under the [MIT license](icons/Boxicons-LICENSE.txt). The plugin catalog keeps the original color icon.
